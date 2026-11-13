@@ -3,7 +3,6 @@ package ai.threemi.tvtimer
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -22,15 +21,11 @@ import kotlin.concurrent.thread
  *  - GET  /api/history  每天的觀看紀錄(不用密碼,只有看)
  *  - GET  /api/update/check  問 GitHub 有沒有新版(不用密碼;真的要更新是 POST /api/do update-install)
  *  - POST /api/do     {pin, action, ...} 同意不限制、加時間、停止、定時鎖定、改設定;回 {ok, message, state}
- * 只在家裡網路上,密碼連錯 5 次鎖 10 分鐘(避免小孩用手機亂猜)。
+ * 只在家裡網路上,密碼檢查在 Pin(跟電視遙控器輸入共用連錯 5 次鎖 10 分鐘)。
  */
 class ParentServer(private val context: Context, private val port: Int, private val testChime: () -> Unit) {
   private var socket: ServerSocket? = null
   private val main = Handler(Looper.getMainLooper())
-  private var wrong = 0
-  private var lockedUntil = 0L
-  /** 鎖住時的密碼;密碼被重設過就不再擋 */
-  private var lockedPin = ""
 
   fun start() {
     thread(name = "parent-server", isDaemon = true) {
@@ -182,16 +177,7 @@ class ParentServer(private val context: Context, private val port: Int, private 
 
   /** 執行動作,回傳(密碼對不對, 要顯示的訊息) */
   private fun act(f: JSONObject): Pair<Boolean, String> {
-    val now = SystemClock.elapsedRealtime()
-    if (lockedUntil != 0L && lockedPin != Store.state.value.config.pin) { lockedUntil = 0; wrong = 0 }
-    if (now < lockedUntil) return false to "密碼錯太多次,請 ${(lockedUntil - now) / 60_000 + 1} 分鐘後再試"
-    // 手機輸入法可能多帶空白或全形數字,先整理成半形數字再比
-    val typed = f.optString("pin").map { if (it in '０'..'９') '0' + (it - '０') else it }.filter { it.isDigit() }.joinToString("")
-    if (typed != Store.state.value.config.pin) {
-      if (++wrong >= 5) { wrong = 0; lockedUntil = now + 10 * 60_000; lockedPin = Store.state.value.config.pin; return false to "密碼錯 5 次,請 10 分鐘後再試" }
-      return false to "密碼不對,還可以試 ${5 - wrong} 次"
-    }
-    wrong = 0
+    Pin.check(f.optString("pin"))?.let { return false to it }
     return true to onMain {
       val s = Store.state.value
       when (f.optString("action")) {

@@ -42,6 +42,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -204,7 +207,7 @@ private fun Picker(s: State) {
       ) { inverted ->
         Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.Center) {
           Text("不限制", style = Name.copy(color = if (inverted) T.Ink else T.Text))
-          Text("要爸媽手機同意", style = Small.copy(color = if (inverted) T.Raised else T.Muted))
+          Text("要爸媽同意", style = Small.copy(color = if (inverted) T.Raised else T.Muted))
         }
       }
     }
@@ -347,6 +350,13 @@ private fun NightLock(until: Long) {
   val back = remember(until) {
     java.time.Instant.ofEpochMilli(until).atZone(java.time.ZoneId.systemDefault()).toLocalTime().format(DateTimeFormatter.ofPattern("H:mm"))
   }
+  var typing by remember { mutableStateOf(false) }
+  if (typing) {
+    PinPad("爸媽解除鎖定", onCancel = { typing = false }) { Store.unlockNight() }
+    return
+  }
+  val first = remember { FocusRequester() }
+  LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
   Column(Modifier.fillMaxSize()) {
     TopBar()
     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -355,7 +365,9 @@ private fun NightLock(until: Long) {
         Spacer(Modifier.height(14.dp))
         Text("明天早上 $back 再來看哦。", style = Lead.copy(color = T.Muted))
         Spacer(Modifier.height(10.dp))
-        Text("要提早看,請爸媽用手機解除", style = Body.copy(color = T.Faint))
+        Text("要提早看,請爸媽用手機或輸入密碼解除", style = Body.copy(color = T.Faint))
+        Spacer(Modifier.height(28.dp))
+        Secondary("爸媽輸入密碼", Modifier.focusRequester(first)) { typing = true }
       }
       Image(painterResource(R.drawable.tvbot_wave), null, Modifier.size(300.dp))
     }
@@ -366,8 +378,13 @@ private fun NightLock(until: Long) {
 
 @Composable
 private fun Approval(code: String) {
+  var typing by remember { mutableStateOf(false) }
+  if (typing) {
+    PinPad("不限制,爸媽輸入密碼", onCancel = { typing = false }) { Store.startUnlimited(emptyList()) }
+    return
+  }
   val first = remember { FocusRequester() }
-  LaunchedEffect(Unit) { first.requestFocus() }
+  LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
   val url = remember(code) { "http://${Net.localIp() ?: "電視IP"}:${BuildConfig.PARENT_PORT}/?code=$code" }
   val qr = remember(url) { qrBitmap(url, 480) }
   Column(Modifier.fillMaxSize()) {
@@ -379,17 +396,93 @@ private fun Approval(code: String) {
         Text("用手機相機掃右邊的 QR code,", style = Lead)
         Text("輸入爸媽密碼就會開始。", style = Lead)
         Spacer(Modifier.height(10.dp))
-        Text("手機要連家裡的 Wi-Fi", style = Body.copy(color = T.Faint))
+        Text("手機要連家裡的 Wi-Fi;也可以用遙控器輸入密碼", style = Body.copy(color = T.Faint))
         Spacer(Modifier.height(36.dp))
-        // 小電放在「取消」旁邊,不要擠到文字(電視只有 960dp 寬)
+        // 小電放在按鈕旁邊,不要擠到文字(電視只有 960dp 寬)
         Row(verticalAlignment = Alignment.CenterVertically) {
           Secondary("取消", Modifier.focusRequester(first)) { Store.cancelApproval() }
-          Spacer(Modifier.width(36.dp))
-          Image(painterResource(R.drawable.tvbot_phone), null, Modifier.size(150.dp))
+          Spacer(Modifier.width(14.dp))
+          Secondary("輸入密碼") { typing = true }
+          Spacer(Modifier.width(20.dp))
+          Image(painterResource(R.drawable.tvbot_phone), null, Modifier.size(110.dp))
         }
       }
       Spacer(Modifier.width(24.dp))
       Image(qr.asImageBitmap(), "爸媽同意用的 QR code", Modifier.size(340.dp).clip(T.Card).background(Color.White).padding(18.dp))
+    }
+  }
+}
+
+// ---------------- 遙控器輸入爸媽密碼 ----------------
+
+/**
+ * 用遙控器方向鍵選數字(有數字鍵的遙控器也可以直接按)。小孩常常坐旁邊,所以只顯示圓點。
+ * 密碼對了就 onOk;錯誤次數跟手機頁共用(Pin)。
+ */
+@Composable
+private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
+  var typed by remember { mutableStateOf("") }
+  var error by remember { mutableStateOf<String?>(null) }
+  val first = remember { FocusRequester() }
+  LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+
+  fun press(d: Char) { if (typed.length < 8) typed += d; error = null }
+  fun erase() { typed = typed.dropLast(1); error = null }
+  fun submit() {
+    if (typed.isEmpty()) return
+    val err = Pin.check(typed)
+    typed = ""
+    if (err == null) onOk() else error = err
+  }
+
+  Column(
+    Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+      if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+      val code = e.nativeKeyEvent.keyCode
+      when (code) {
+        in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9 -> { press('0' + (code - android.view.KeyEvent.KEYCODE_0)); true }
+        android.view.KeyEvent.KEYCODE_DEL -> { erase(); true }
+        android.view.KeyEvent.KEYCODE_BACK -> { onCancel(); true }
+        else -> false
+      }
+    },
+  ) {
+    TopBar()
+    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text(title, style = H1, maxLines = 1)
+        Spacer(Modifier.height(24.dp))
+        // 圓點:輸入幾位就亮幾個,不顯示數字
+        Row(Modifier.height(36.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+          if (typed.isEmpty()) Text("用方向鍵選數字", style = Body.copy(color = T.Faint))
+          repeat(typed.length) { Box(Modifier.size(22.dp).clip(CircleShape).background(T.Text)) }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(error ?: " ", style = Body.copy(color = T.Amber))
+        Spacer(Modifier.height(28.dp))
+        Secondary("取消") { onCancel() }
+      }
+      Spacer(Modifier.width(24.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf("123", "456", "789", "<0>").forEach { row ->
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            row.forEach { k ->
+              val label = when (k) { '<' -> "刪除"; '>' -> "確定"; else -> k.toString() }
+              Focusable(
+                Modifier.size(width = 112.dp, height = 76.dp).let { if (k == '1') it.focusRequester(first) else it },
+                shape = T.Pill,
+                selected = k == '>' && typed.isNotEmpty(),
+                fill = if (k in "<>") T.Raised else T.Surface,
+                onClick = { when (k) { '<' -> erase(); '>' -> submit(); else -> press(k) } },
+              ) { inverted ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                  Text(label, style = Name.copy(fontSize = if (k.isDigit()) 32.sp else 24.sp, color = if (inverted) T.Ink else T.Text))
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
