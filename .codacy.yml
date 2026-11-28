@@ -1,0 +1,3 @@
+# Codacy:app/src/main/assets/web 是 web/ 打包出來的,不掃
+exclude_paths:
+  - "app/src/main/assets/web/**"

@@ -1,0 +1,7 @@
+# CodeRabbit:用繁體中文審 PR,跳過打包產物
+language: "zh-TW"
+reviews:
+  path_filters:
+    - "!app/src/main/assets/web/**"
+    - "!docs/*.png"
+    - "!video/**/*.mp4"
