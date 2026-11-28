@@ -66,7 +66,10 @@ class Overlays(private val context: Context) {
       WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
       WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
       PixelFormat.OPAQUE,
-    ) else WindowManager.LayoutParams(
+    ).apply {
+      // 輸密碼叫出鍵盤時畫面不要被往上推
+      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+    } else WindowManager.LayoutParams(
       WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
       // 不加 FLAG_NOT_TOUCHABLE:Android 12 起會把「點不到」的浮層強制變成 80% 透明
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
