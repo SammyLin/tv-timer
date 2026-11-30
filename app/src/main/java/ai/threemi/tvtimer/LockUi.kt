@@ -2,16 +2,6 @@ package ai.threemi.tvtimer
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -426,27 +416,24 @@ private fun Approval(code: String) {
 // ---------------- 遙控器輸入爸媽密碼 ----------------
 
 /**
- * 上面一個密碼輸入框:按 OK 叫出電視鍵盤,遙控器的數字鍵、Google TV 手機遙控器的鍵盤都能直接打。
- * 右邊的數字盤留著給只有方向鍵的遙控器用,兩邊打的是同一個密碼。
+ * 不叫電視鍵盤:直接按遙控器的數字鍵打,或用右邊的數字盤(給只有方向鍵的遙控器)。
+ * 不經過鍵盤,鍵盤就沒機會把密碼記成建議字或歷史紀錄。
  * 小孩常常坐旁邊,所以只顯示圓點。密碼對了就 onOk;錯誤次數跟手機頁共用(Pin)。
  */
 @Composable
 private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
   var typed by remember { mutableStateOf("") }
   var error by remember { mutableStateOf<String?>(null) }
-  var fieldFocused by remember { mutableStateOf(false) }
-  val field = remember { FocusRequester() }
-  val keyboard = LocalSoftwareKeyboardController.current
-  val focus = LocalFocusManager.current
-  // 一進來就把焦點放在輸入框、叫出鍵盤:要用數字盤的人按 BACK 收起鍵盤、往右走就好
-  LaunchedEffect(Unit) { runCatching { field.requestFocus(); keyboard?.show() } }
+  val first = remember { FocusRequester() }
+  // 焦點放在數字盤的「1」:有數字鍵的遙控器直接打,沒有的就用方向鍵選
+  LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
 
   fun set(v: String) { typed = v.filter { it.isDigit() }.take(8); error = null }
   fun submit() {
     if (typed.isEmpty()) return
     val err = Pin.check(typed)
     typed = ""
-    if (err == null) { keyboard?.hide(); onOk() } else error = err
+    if (err == null) onOk() else error = err
   }
 
   Column(
@@ -454,10 +441,14 @@ private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
       if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
       val code = e.nativeKeyEvent.keyCode
       when (code) {
-        // 輸入框有焦點時讓它自己處理數字鍵,不然會打兩次
-        in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9 ->
-          if (fieldFocused) false else { set(typed + ('0' + (code - android.view.KeyEvent.KEYCODE_0))); true }
-        android.view.KeyEvent.KEYCODE_DEL -> if (fieldFocused) false else { set(typed.dropLast(1)); true }
+        in android.view.KeyEvent.KEYCODE_0..android.view.KeyEvent.KEYCODE_9 -> {
+          set(typed + ('0' + (code - android.view.KeyEvent.KEYCODE_0))); true
+        }
+        in android.view.KeyEvent.KEYCODE_NUMPAD_0..android.view.KeyEvent.KEYCODE_NUMPAD_9 -> {
+          set(typed + ('0' + (code - android.view.KeyEvent.KEYCODE_NUMPAD_0))); true
+        }
+        android.view.KeyEvent.KEYCODE_DEL -> { set(typed.dropLast(1)); true }
+        android.view.KeyEvent.KEYCODE_ENTER, android.view.KeyEvent.KEYCODE_NUMPAD_ENTER -> { submit(); true }
         android.view.KeyEvent.KEYCODE_BACK -> { onCancel(); true }
         else -> false
       }
@@ -468,24 +459,7 @@ private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
       Column(Modifier.weight(1f)) {
         Text(title, style = H1, maxLines = 1)
         Spacer(Modifier.height(24.dp))
-        PinField(
-          typed, ::set,
-          Modifier.focusRequester(field)
-            .onFocusChanged { fieldFocused = it.isFocused }
-            .onPreviewKeyEvent { e ->
-              if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-              when (e.nativeKeyEvent.keyCode) {
-                // OK 鍵:沒鍵盤就叫出來,已經有字就送出
-                android.view.KeyEvent.KEYCODE_DPAD_CENTER -> { if (typed.isEmpty()) keyboard?.show() else submit(); true }
-                // 輸入框會把左右吃掉拿來移游標,這裡改成換焦點
-                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> { keyboard?.hide(); focus.moveFocus(FocusDirection.Right); true }
-                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> { keyboard?.hide(); focus.moveFocus(FocusDirection.Down); true }
-                else -> false
-              }
-            },
-          focused = fieldFocused,
-          onDone = ::submit,
-        )
+        PinDots(typed)
         Spacer(Modifier.height(14.dp))
         Text(error ?: " ", style = Body.copy(color = T.Amber))
         Spacer(Modifier.height(28.dp))
@@ -498,7 +472,7 @@ private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
             row.forEach { k ->
               val label = when (k) { '<' -> "刪除"; '>' -> "確定"; else -> k.toString() }
               Focusable(
-                Modifier.size(width = 112.dp, height = 76.dp),
+                Modifier.size(width = 112.dp, height = 76.dp).let { if (k == '1') it.focusRequester(first) else it },
                 shape = T.Pill,
                 selected = k == '>' && typed.isNotEmpty(),
                 fill = if (k in "<>") T.Raised else T.Surface,
@@ -516,31 +490,22 @@ private fun PinPad(title: String, onCancel: () -> Unit, onOk: () -> Unit) {
   }
 }
 
-/** 密碼輸入框:數字鍵盤、只顯示圓點,鍵盤上的「完成」= 送出 */
+/** 顯示打了幾位的圓點;只是顯示,不是輸入框,所以不會叫出鍵盤 */
 @Composable
-private fun PinField(value: String, onChange: (String) -> Unit, modifier: Modifier, focused: Boolean, onDone: () -> Unit) {
-  BasicTextField(
-    value = value,
-    onValueChange = onChange,
-    modifier = modifier
+private fun PinDots(value: String) {
+  Box(
+    Modifier
       .width(420.dp)
       .height(76.dp)
-      .border(if (focused) 3.dp else 2.dp, if (focused) T.Text else T.Faint, T.Pill)
+      .border(2.dp, T.Faint, T.Pill)
       .clip(T.Pill)
-      .background(if (focused) T.Lit else T.Surface),
-    singleLine = true,
-    textStyle = TextStyle(color = T.Text, fontSize = 34.sp, letterSpacing = 8.sp),
-    cursorBrush = SolidColor(T.Text),
-    visualTransformation = PasswordVisualTransformation('●'),
-    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
-    keyboardActions = KeyboardActions(onDone = { onDone() }),
-    decorationBox = { inner ->
-      Box(Modifier.fillMaxSize().padding(horizontal = 28.dp), contentAlignment = Alignment.CenterStart) {
-        if (value.isEmpty()) Text(if (focused) "按 OK 叫出鍵盤輸入密碼" else "輸入密碼", style = Body.copy(color = T.Faint))
-        inner()
-      }
-    },
-  )
+      .background(T.Surface)
+      .padding(horizontal = 28.dp),
+    contentAlignment = Alignment.CenterStart,
+  ) {
+    if (value.isEmpty()) Text("用遙控器的數字鍵輸入", style = Body.copy(color = T.Faint))
+    else Text("●".repeat(value.length), style = TextStyle(color = T.Text, fontSize = 34.sp, letterSpacing = 8.sp))
+  }
 }
 
 // ---------------- 自訂分鐘 ----------------
