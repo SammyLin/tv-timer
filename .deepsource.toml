@@ -1,0 +1,16 @@
+# DeepSource:掃手機頁(web/,TypeScript + React)和秘密外洩;打包出來的檔案不掃
+version = 1
+
+exclude_patterns = [
+  "app/src/main/assets/web/**",
+]
+
+[[analyzers]]
+name = "javascript"
+
+  [analyzers.meta]
+  plugins = ["react"]
+  environment = ["browser"]
+
+[[analyzers]]
+name = "secrets"
