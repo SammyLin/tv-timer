@@ -1,0 +1,83 @@
+name: release
+
+# Push a tag v<versionName> (e.g. v1.17) on main to build the signed APK and
+# publish it as the latest GitHub Release. TVs update from the latest release,
+# so publishing a tag ships to every TV.
+#   git tag -a v1.17 -m "<release notes, markdown>" && git push origin v1.17
+# The tag message becomes the release notes.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # Certificate of the key every published release is signed with. TVs only
+  # install updates signed by the same key, so a mismatch must never ship.
+  EXPECTED_CERT_SHA256: c6ac56ce3cb915352c81990264459b6b9ec9d7fa7001788d02165e49842668e2
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches the app version and is on main
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          name=$(sed -nE 's/.*versionName = .*\?: "([^"]+)".*/\1/p' app/build.gradle.kts)
+          code=$(sed -nE 's/.*versionCode = .*\?: ([0-9]+).*/\1/p' app/build.gradle.kts)
+          echo "tag=$tag versionName=$name versionCode=$code"
+          [ "$tag" = "$name" ] || { echo "::error::tag v$tag but app/build.gradle.kts versionName is $name"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::tag is not on main"; exit 1; }
+          last=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          echo "latest release: ${last:-none}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+
+      - name: Build signed APK
+        env:
+          TVTIMER_KEYSTORE_B64: ${{ secrets.TVTIMER_KEYSTORE_B64 }}
+          TVTIMER_KEYSTORE_PASSWORD: ${{ secrets.TVTIMER_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$TVTIMER_KEYSTORE_B64" ] && [ -n "$TVTIMER_KEYSTORE_PASSWORD" ] || { echo "::error::signing secrets missing"; exit 1; }
+          export TVTIMER_KEYSTORE="$RUNNER_TEMP/tvtimer-release.jks"
+          printf '%s' "$TVTIMER_KEYSTORE_B64" | base64 -d > "$TVTIMER_KEYSTORE"
+          ./gradlew --no-daemon assembleRelease
+          rm -f "$TVTIMER_KEYSTORE"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/tv-timer.apk"
+
+      - name: Verify the APK is signed with the release key
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          cert=$("$apksigner" verify --print-certs "$RUNNER_TEMP/tv-timer.apk" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-f]+)/\1/p' | head -1)
+          echo "cert: $cert"
+          [ "$cert" = "$EXPECTED_CERT_SHA256" ] || { echo "::error::APK is not signed with the release key"; exit 1; }
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout can turn an annotated tag into a lightweight one; refetch it to read the message.
+          git fetch -q --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "版本 ${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/tv-timer.apk" \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --latest --verify-tag
